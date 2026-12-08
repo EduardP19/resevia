@@ -2,14 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  DAYS, KINDS, SLOTS, emptyWeek, entryFrom, mondayOf, seedWeek,
-  type Entry, type Item, type Kind, type Week,
+  DAYS, KINDS, MEALS_COLS, SLOTS, emptyWeek, entryFrom, mondayOf, seedWeek,
+  type Entry, type Item, type Kind, type Meal, type Week,
 } from '@/lib/family';
 
-type Tab = 'zi' | 'sapt' | 'lista';
-type Cell = { day: number; slot: string };
+type Tab = 'zi' | 'sapt' | 'mancare' | 'lista';
+type Cell = { mode: 'slot'; day: number; slot: string } | { mode: 'meal'; day: number; meal: Meal };
 
 const PIN_KEY = 'f_pin';
+// Plain system font everywhere: clear and easy to read, no styling fonts.
+const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif';
 const todayIdx = () => (new Date().getDay() + 6) % 7;
 
 function nowSlot() {
@@ -29,10 +31,8 @@ function dateOf(start: string, day: number) {
 }
 
 function weekLabel(start: string) {
-  const a = dateOf(start, 0);
-  const b = dateOf(start, 6);
   const f = (d: Date) => d.toLocaleDateString('ro-RO', { day: 'numeric', month: 'short' });
-  return `${f(a)} – ${f(b)}`;
+  return `${f(dateOf(start, 0))} – ${f(dateOf(start, 6))}`;
 }
 
 function chipColor(e: { k: Kind; w?: string }) {
@@ -44,16 +44,10 @@ function chipColor(e: { k: Kind; w?: string }) {
   if (e.k === 'md') return 'bg-amber-100 text-amber-900 border-amber-200';
   if (e.k === 'pranz') return 'bg-orange-100 text-orange-900 border-orange-200';
   if (e.k === 'cina') return 'bg-emerald-100 text-emerald-900 border-emerald-200';
-  return 'bg-slate-100 text-slate-700 border-slate-200';
+  return 'bg-slate-100 text-slate-800 border-slate-200';
 }
 
-function defaultKind(slot: string): Kind | 'all' {
-  if (slot === '08:00') return 'md';
-  if (slot === '11:30' || slot === '12:00') return 'pranz';
-  if (slot === '17:00' || slot === '18:00') return 'cina';
-  return 'task';
-}
-
+const mealsOf = (w: Week, d: number) => w.meals?.[d] ?? {};
 const uid = () => Math.random().toString(36).slice(2, 9);
 
 export default function FamilyPage() {
@@ -83,15 +77,16 @@ export default function FamilyPage() {
     return true;
   }, []);
 
-  // Restore PIN, register the service worker.
   useEffect(() => {
-    const p = localStorage.getItem(PIN_KEY);
-    if (p) {
-      load(p)
-        .then((ok) => (ok ? setPin(p) : localStorage.removeItem(PIN_KEY)))
-        .catch(() => setPin(p))
-        .finally(() => setReady(true));
-    } else setReady(true);
+    // Saved PIN in localStorage, or the server's cookie (sent automatically).
+    const p = localStorage.getItem(PIN_KEY) || '';
+    load(p)
+      .then((ok) => {
+        if (ok) setPin(p || 'cookie');
+        else localStorage.removeItem(PIN_KEY);
+      })
+      .catch(() => p && setPin(p))
+      .finally(() => setReady(true));
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/f-sw.js', { scope: '/f' }).catch(() => {});
     }
@@ -144,25 +139,41 @@ export default function FamilyPage() {
     queueSave('items', next);
   };
 
-  const editCell = (d: number, slot: string, fn: (list: Entry[]) => Entry[]) => {
+  // Change the entries of one cell (an hour slot or a day's meal).
+  const editCell = (c: Cell, fn: (list: Entry[]) => Entry[]) => {
     const w = weekRef.current;
     if (!w) return;
-    const days = w.days.map((x, i) => {
-      if (i !== d) return x;
-      const list = fn([...(x[slot] ?? [])]);
-      const copy = { ...x };
-      if (list.length) copy[slot] = list;
-      else delete copy[slot];
-      return copy;
-    });
-    commitWeek({ ...w, days });
+    if (c.mode === 'slot') {
+      const days = w.days.map((x, i) => {
+        if (i !== c.day) return x;
+        const list = fn([...(x[c.slot] ?? [])]);
+        const copy = { ...x };
+        if (list.length) copy[c.slot] = list;
+        else delete copy[c.slot];
+        return copy;
+      });
+      commitWeek({ ...w, days });
+    } else {
+      const meals = Array.from({ length: 7 }, (_, i) => {
+        const x = { ...mealsOf(w, i) };
+        if (i === c.day) {
+          const list = fn([...(x[c.meal] ?? [])]);
+          if (list.length) x[c.meal] = list;
+          else delete x[c.meal];
+        }
+        return x;
+      });
+      commitWeek({ ...w, meals });
+    }
   };
 
-  const addEntry = (d: number, slot: string, e: Entry) => editCell(d, slot, (l) => [...l, e]);
-  const removeEntry = (d: number, slot: string, i: number) =>
-    editCell(d, slot, (l) => l.filter((_, j) => j !== i));
-  const toggleEntry = (d: number, slot: string, i: number) =>
-    editCell(d, slot, (l) =>
+  const listOf = (c: Cell): Entry[] =>
+    !week ? [] : c.mode === 'slot' ? week.days[c.day][c.slot] ?? [] : mealsOf(week, c.day)[c.meal] ?? [];
+
+  const addEntry = (c: Cell, e: Entry) => editCell(c, (l) => [...l, e]);
+  const removeEntry = (c: Cell, i: number) => editCell(c, (l) => l.filter((_, j) => j !== i));
+  const toggleEntry = (c: Cell, i: number) =>
+    editCell(c, (l) =>
       l.map((e, j) => {
         if (j !== i) return e;
         const { d: done, ...rest } = e;
@@ -177,7 +188,7 @@ export default function FamilyPage() {
     else if (mode === 'empty') next = emptyWeek(start);
     else {
       next = {
-        start,
+        ...emptyWeek(start),
         days: (weekRef.current ?? emptyWeek()).days.map((x) => {
           const out: Record<string, Entry[]> = {};
           for (const [slot, list] of Object.entries(x)) {
@@ -195,9 +206,15 @@ export default function FamilyPage() {
     setDay(todayIdx());
   };
 
-  if (!ready) return <div className="min-h-dvh bg-brand-light" />;
+  const shell = (child: React.ReactNode) => (
+    <div style={{ fontFamily: FONT }} className="min-h-dvh bg-white text-base text-black">
+      {child}
+    </div>
+  );
+
+  if (!ready) return shell(null);
   if (!pin) {
-    return (
+    return shell(
       <PinScreen
         onSubmit={async (p) => {
           const ok = await load(p).catch(() => false);
@@ -207,42 +224,43 @@ export default function FamilyPage() {
           }
           return ok;
         }}
-      />
+      />,
     );
   }
   if (!week) {
-    return (
-      <div className="min-h-dvh grid place-items-center bg-brand-light p-6 text-center text-sm">
+    return shell(
+      <div className="grid min-h-dvh place-items-center p-6 text-center">
         <div>
           Nu am putut încărca datele.
-          <button className="mt-3 block mx-auto rounded-lg bg-brand-purple px-4 py-2 text-white" onClick={() => load(pin)}>
+          <button className="mx-auto mt-3 block rounded-lg bg-violet-700 px-4 py-2 text-white" onClick={() => load(pin)}>
             Reîncearcă
           </button>
         </div>
-      </div>
+      </div>,
     );
   }
 
   const stale = week.start !== mondayOf();
+  const today = stale ? -1 : todayIdx();
 
-  return (
-    <div className="min-h-dvh bg-brand-light text-brand-black pb-[calc(4.5rem+env(safe-area-inset-bottom))]">
-      <header className="sticky top-0 z-20 bg-white/90 backdrop-blur border-b border-slate-200 pt-[env(safe-area-inset-top)]">
+  return shell(
+    <div className="pb-[calc(4.5rem+env(safe-area-inset-bottom))]">
+      <header className="sticky top-0 z-20 border-b border-slate-300 bg-white pt-[env(safe-area-inset-top)]">
         <div className="flex items-center justify-between px-4 py-3">
           <div>
-            <div className="font-display text-lg font-bold leading-tight">Plan Familie</div>
-            <div className="text-xs text-brand-gray">Săptămâna {weekLabel(week.start)}</div>
+            <div className="text-lg font-bold">Plan Familie</div>
+            <div className="text-sm text-slate-600">Săptămâna {weekLabel(week.start)}</div>
           </div>
           <div className="flex items-center gap-2">
-            {status === 'saving' && <span className="text-xs text-brand-gray">Se salvează…</span>}
+            {status === 'saving' && <span className="text-sm text-slate-600">Se salvează…</span>}
             {status === 'error' && (
-              <button className="text-xs text-red-600" onClick={() => queueSave('week', weekRef.current)}>
-                Eroare — reîncearcă
+              <button className="text-sm text-red-700" onClick={() => queueSave('week', weekRef.current)}>
+                Eroare, reîncearcă
               </button>
             )}
             <button
               onClick={() => setNewWeekOpen(true)}
-              className="rounded-lg border border-brand-purple px-3 py-1.5 text-xs font-semibold text-brand-purple active:bg-violet-50"
+              className="rounded-lg border border-violet-700 px-3 py-2 text-sm font-semibold text-violet-700"
             >
               Săptămână nouă
             </button>
@@ -251,28 +269,25 @@ export default function FamilyPage() {
         {stale && (
           <button
             onClick={() => setNewWeekOpen(true)}
-            className="block w-full bg-amber-100 px-4 py-2 text-left text-xs text-amber-900"
+            className="block w-full bg-amber-100 px-4 py-2 text-left text-sm text-amber-900"
           >
             Sheet-ul e din altă săptămână. Atinge ca să pornești săptămâna curentă.
           </button>
         )}
         {tab === 'zi' && (
           <div className="grid grid-cols-7 gap-1 px-2 pb-2">
-            {DAYS.map((name, i) => {
-              const isToday = !stale && i === todayIdx();
-              return (
-                <button
-                  key={name}
-                  onClick={() => setDay(i)}
-                  className={`rounded-lg py-1.5 text-center text-xs ${
-                    i === day ? 'bg-brand-purple text-white' : isToday ? 'bg-violet-100 text-brand-purple' : 'text-brand-gray'
-                  }`}
-                >
-                  <div className="font-semibold">{name.slice(0, 2)}</div>
-                  <div className="text-[11px] opacity-80">{dateOf(week.start, i).getDate()}</div>
-                </button>
-              );
-            })}
+            {DAYS.map((name, i) => (
+              <button
+                key={name}
+                onClick={() => setDay(i)}
+                className={`rounded-lg py-1.5 text-center text-sm ${
+                  i === day ? 'bg-violet-700 text-white' : i === today ? 'bg-violet-100 text-violet-800' : 'text-slate-700'
+                }`}
+              >
+                <div className="font-semibold">{name.slice(0, 2)}</div>
+                <div>{dateOf(week.start, i).getDate()}</div>
+              </button>
+            ))}
           </div>
         )}
       </header>
@@ -281,27 +296,27 @@ export default function FamilyPage() {
         <DayView
           week={week}
           day={day}
-          live={!stale && day === todayIdx()}
-          onOpen={(slot) => setCell({ day, slot })}
-          onToggle={(slot, i) => toggleEntry(day, slot, i)}
-          onRemove={(slot, i) => removeEntry(day, slot, i)}
+          live={day === today}
+          onOpen={(c) => setCell(c)}
+          onToggle={toggleEntry}
+          onRemove={removeEntry}
         />
       )}
-      {tab === 'sapt' && (
-        <WeekView week={week} today={stale ? -1 : todayIdx()} onOpen={(d, slot) => setCell({ day: d, slot })} />
-      )}
+      {tab === 'sapt' && <WeekView week={week} today={today} onOpen={(d, slot) => setCell({ mode: 'slot', day: d, slot })} />}
+      {tab === 'mancare' && <MealView week={week} today={today} onOpen={(d, meal) => setCell({ mode: 'meal', day: d, meal })} />}
       {tab === 'lista' && <Library items={items} onChange={commitItems} />}
 
-      <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-3 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)]">
+      <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-slate-300 bg-white pb-[env(safe-area-inset-bottom)]">
         {([
           ['zi', 'Zi'],
           ['sapt', 'Săptămână'],
+          ['mancare', 'Mâncare'],
           ['lista', 'Listă'],
         ] as [Tab, string][]).map(([t, label]) => (
           <button
             key={t}
             onClick={() => setTab(t)}
-            className={`py-3.5 text-sm font-semibold ${tab === t ? 'text-brand-purple' : 'text-brand-gray'}`}
+            className={`py-3.5 text-[15px] font-semibold ${tab === t ? 'text-violet-700 underline underline-offset-4' : 'text-slate-600'}`}
           >
             {label}
           </button>
@@ -311,38 +326,38 @@ export default function FamilyPage() {
       {cell && (
         <CellSheet
           cell={cell}
-          entries={week.days[cell.day][cell.slot] ?? []}
+          entries={listOf(cell)}
           items={items}
-          onAdd={(e) => addEntry(cell.day, cell.slot, e)}
-          onRemove={(i) => removeEntry(cell.day, cell.slot, i)}
-          onToggle={(i) => toggleEntry(cell.day, cell.slot, i)}
+          onAdd={(e) => addEntry(cell, e)}
+          onRemove={(i) => removeEntry(cell, i)}
+          onToggle={(i) => toggleEntry(cell, i)}
           onClose={() => setCell(null)}
         />
       )}
 
       {newWeekOpen && (
         <Modal onClose={() => setNewWeekOpen(false)}>
-          <h2 className="font-display text-lg font-bold">Săptămână nouă</h2>
-          <p className="mt-1 text-sm text-brand-gray">
+          <h2 className="text-lg font-bold">Săptămână nouă</h2>
+          <p className="mt-1 text-slate-700">
             Pornește săptămâna {weekLabel(mondayOf())}. Sheet-ul curent se înlocuiește.
           </p>
           <div className="mt-4 grid gap-2">
-            <button onClick={() => startNewWeek('keep')} className="rounded-xl bg-brand-purple px-4 py-3 text-left text-white">
+            <button onClick={() => startNewWeek('keep')} className="rounded-xl bg-violet-700 px-4 py-3 text-left text-white">
               <div className="font-semibold">Păstrează sarcinile</div>
-              <div className="text-xs opacity-80">Golește mâncarea și bifele</div>
+              <div className="text-sm">Golește mâncarea și bifele</div>
             </button>
-            <button onClick={() => startNewWeek('seed')} className="rounded-xl border border-slate-200 px-4 py-3 text-left">
+            <button onClick={() => startNewWeek('seed')} className="rounded-xl border border-slate-300 px-4 py-3 text-left">
               <div className="font-semibold">Planul inițial</div>
-              <div className="text-xs text-brand-gray">Responsabilitățile din spreadsheet</div>
+              <div className="text-sm text-slate-600">Responsabilitățile din spreadsheet</div>
             </button>
-            <button onClick={() => startNewWeek('empty')} className="rounded-xl border border-slate-200 px-4 py-3 text-left">
+            <button onClick={() => startNewWeek('empty')} className="rounded-xl border border-slate-300 px-4 py-3 text-left">
               <div className="font-semibold">Gol complet</div>
-              <div className="text-xs text-brand-gray">Fără nimic</div>
+              <div className="text-sm text-slate-600">Fără nimic</div>
             </button>
           </div>
         </Modal>
       )}
-    </div>
+    </div>,
   );
 }
 
@@ -369,16 +384,16 @@ function PinScreen({ onSubmit }: { onSubmit: (p: string) => Promise<boolean> }) 
   };
 
   return (
-    <div className="min-h-dvh flex flex-col items-center justify-center gap-8 bg-brand-light p-6">
+    <div className="flex min-h-dvh flex-col items-center justify-center gap-8 p-6">
       <div className="text-center">
-        <div className="font-display text-2xl font-bold text-brand-black">Plan Familie</div>
-        <div className={`mt-1 text-sm ${err ? 'text-red-600' : 'text-brand-gray'}`}>
+        <div className="text-2xl font-bold">Plan Familie</div>
+        <div className={`mt-1 ${err ? 'text-red-700' : 'text-slate-600'}`}>
           {err ? 'PIN greșit' : busy ? 'Se verifică…' : 'Introdu PIN-ul'}
         </div>
       </div>
       <div className="flex gap-3">
         {[0, 1, 2, 3].map((i) => (
-          <span key={i} className={`h-3.5 w-3.5 rounded-full ${i < val.length ? 'bg-brand-purple' : 'bg-slate-300'}`} />
+          <span key={i} className={`h-4 w-4 rounded-full ${i < val.length ? 'bg-violet-700' : 'bg-slate-300'}`} />
         ))}
       </div>
       <div className="grid grid-cols-3 gap-3">
@@ -387,7 +402,7 @@ function PinScreen({ onSubmit }: { onSubmit: (p: string) => Promise<boolean> }) 
             <button
               key={i}
               onClick={() => press(k)}
-              className="h-16 w-16 rounded-full bg-white text-xl font-semibold text-brand-black shadow-sm active:bg-violet-100"
+              className="h-16 w-16 rounded-full border border-slate-300 text-2xl font-semibold active:bg-violet-100"
             >
               {k}
             </button>
@@ -401,27 +416,27 @@ function PinScreen({ onSubmit }: { onSubmit: (p: string) => Promise<boolean> }) 
 }
 
 function Chip({
-  e, onToggle, onRemove, small,
-}: { e: Entry; onToggle?: () => void; onRemove?: () => void; small?: boolean }) {
+  e, onToggle, onRemove, small, wrap,
+}: { e: Entry; onToggle?: () => void; onRemove?: () => void; small?: boolean; wrap?: boolean }) {
   return (
     <span
       className={`inline-flex max-w-full items-center rounded-lg border ${chipColor(e)} ${
-        small ? 'px-1.5 py-0.5 text-[11px]' : 'text-sm'
+        small ? 'px-1.5 py-0.5 text-sm' : 'text-[15px]'
       } ${e.d ? 'opacity-50' : ''}`}
     >
       <span
         role={onToggle ? 'button' : undefined}
         onClick={onToggle}
-        className={`flex min-w-0 items-center gap-1.5 ${small ? '' : 'py-1.5 pl-2.5'} ${onRemove ? '' : 'pr-2.5'} ${
+        className={`flex min-w-0 items-center gap-1.5 ${small ? '' : 'py-1.5 pl-2.5'} ${onRemove || small ? '' : 'pr-2.5'} ${
           e.d ? 'line-through' : ''
         }`}
       >
-        {e.c && <b className="shrink-0 font-bold">{e.c}</b>}
-        <span className="truncate">{e.t}</span>
-        {e.w && !small && <span className="shrink-0 text-[10px] font-semibold opacity-70">{e.w}</span>}
+        {e.c && <b className="shrink-0">{e.c}</b>}
+        <span className={wrap ? 'whitespace-normal break-words' : 'truncate'}>{e.t}</span>
+        {e.w && !small && <span className="shrink-0 text-sm font-semibold">({e.w})</span>}
       </span>
       {onRemove && (
-        <button onClick={onRemove} aria-label="Scoate" className="px-2 py-1.5 text-base leading-none opacity-60 active:opacity-100">
+        <button onClick={onRemove} aria-label="Scoate" className="px-2.5 py-1.5 text-lg leading-none">
           ×
         </button>
       )}
@@ -433,45 +448,65 @@ function DayView({
   week, day, live, onOpen, onToggle, onRemove,
 }: {
   week: Week; day: number; live: boolean;
-  onOpen: (slot: string) => void;
-  onToggle: (slot: string, i: number) => void;
-  onRemove: (slot: string, i: number) => void;
+  onOpen: (c: Cell) => void;
+  onToggle: (c: Cell, i: number) => void;
+  onRemove: (c: Cell, i: number) => void;
 }) {
   const now = live ? nowSlot() : '';
   const nowRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     nowRef.current?.scrollIntoView({ block: 'center' });
   }, [day]);
+  const meals = mealsOf(week, day);
 
   return (
-    <div className="divide-y divide-slate-200/70">
-      {SLOTS.map((slot) => {
-        const list = week.days[day][slot] ?? [];
-        const isNow = slot === now;
-        return (
-          <div
-            key={slot}
-            ref={isNow ? nowRef : undefined}
-            className={`flex gap-3 px-3 ${list.length ? 'py-2.5' : 'py-1'} ${isNow ? 'bg-violet-50' : ''}`}
+    <div>
+      {/* The day's meals, from the separate meal calendar. */}
+      <div className="grid grid-cols-3 gap-2 border-b border-slate-300 bg-slate-50 p-3">
+        {MEALS_COLS.map((m) => (
+          <button
+            key={m.k}
+            onClick={() => onOpen({ mode: 'meal', day, meal: m.k })}
+            className="min-w-0 rounded-lg border border-slate-300 bg-white p-2 text-left"
           >
-            <div className={`w-12 shrink-0 pt-1.5 text-xs tabular-nums ${isNow ? 'font-bold text-brand-purple' : 'text-brand-gray'}`}>
-              {slot}
+            <div className="text-sm font-bold text-slate-700">{m.label}</div>
+            <div className="text-[15px] leading-snug">
+              {(meals[m.k] ?? []).map((e) => e.t).join(', ') || <span className="text-slate-400">—</span>}
             </div>
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-              {list.map((e, i) => (
-                <Chip key={i} e={e} onToggle={() => onToggle(slot, i)} onRemove={() => onRemove(slot, i)} />
-              ))}
-              <button
-                onClick={() => onOpen(slot)}
-                aria-label={`Adaugă la ${slot}`}
-                className="h-8 w-8 rounded-lg border border-dashed border-slate-300 text-lg leading-none text-brand-gray active:bg-white"
-              >
-                +
-              </button>
+          </button>
+        ))}
+      </div>
+
+      <div className="divide-y divide-slate-200">
+        {SLOTS.map((slot) => {
+          const c: Cell = { mode: 'slot', day, slot };
+          const list = week.days[day][slot] ?? [];
+          const isNow = slot === now;
+          return (
+            <div
+              key={slot}
+              ref={isNow ? nowRef : undefined}
+              className={`flex gap-3 px-3 ${list.length ? 'py-2.5' : 'py-1'} ${isNow ? 'bg-violet-50' : ''}`}
+            >
+              <div className={`w-14 shrink-0 pt-1.5 tabular-nums ${isNow ? 'font-bold text-violet-700' : 'text-slate-600'}`}>
+                {slot}
+              </div>
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                {list.map((e, i) => (
+                  <Chip key={i} e={e} onToggle={() => onToggle(c, i)} onRemove={() => onRemove(c, i)} />
+                ))}
+                <button
+                  onClick={() => onOpen(c)}
+                  aria-label={`Adaugă la ${slot}`}
+                  className="h-9 w-9 rounded-lg border border-dashed border-slate-400 text-xl leading-none text-slate-600"
+                >
+                  +
+                </button>
+              </div>
             </div>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -482,12 +517,12 @@ function WeekView({ week, today, onOpen }: { week: Week; today: number; onOpen: 
       <table className="border-separate border-spacing-0 text-left">
         <thead>
           <tr>
-            <th className="sticky left-0 z-10 bg-brand-light" />
+            <th className="sticky left-0 z-10 bg-white" />
             {DAYS.map((d, i) => (
               <th
                 key={d}
-                className={`min-w-[124px] border-b border-slate-200 px-2 py-2 text-xs font-semibold ${
-                  i === today ? 'text-brand-purple' : 'text-brand-gray'
+                className={`min-w-[128px] border-b border-slate-300 px-2 py-2 text-sm font-bold ${
+                  i === today ? 'text-violet-700' : 'text-slate-700'
                 }`}
               >
                 {d} {dateOf(week.start, i).getDate()}
@@ -498,15 +533,15 @@ function WeekView({ week, today, onOpen }: { week: Week; today: number; onOpen: 
         <tbody>
           {SLOTS.map((slot) => (
             <tr key={slot}>
-              <td className="sticky left-0 z-10 border-b border-slate-200 bg-brand-light px-2 align-top text-[11px] tabular-nums text-brand-gray">
+              <td className="sticky left-0 z-10 border-b border-slate-300 bg-white px-2 align-top text-sm tabular-nums text-slate-600">
                 <div className="pt-1.5">{slot}</div>
               </td>
               {DAYS.map((d, i) => (
                 <td
                   key={d}
                   onClick={() => onOpen(i, slot)}
-                  className={`h-9 max-w-[124px] cursor-pointer border-b border-l border-slate-200 p-1 align-top active:bg-violet-100 ${
-                    i === today ? 'bg-violet-50/60' : ''
+                  className={`h-10 max-w-[128px] cursor-pointer border-b border-l border-slate-300 p-1 align-top active:bg-violet-100 ${
+                    i === today ? 'bg-violet-50' : ''
                   }`}
                 >
                   <div className="flex flex-col items-start gap-0.5">
@@ -524,16 +559,58 @@ function WeekView({ week, today, onOpen }: { week: Week; today: number; onOpen: 
   );
 }
 
-function KindTabs({ value, onChange, withAll }: { value: Kind | 'all'; onChange: (k: Kind | 'all') => void; withAll?: boolean }) {
-  const opts = [...(withAll ? [{ k: 'all' as const, label: 'Toate' }] : []), ...KINDS];
+// Meal calendar: days only, no hours. Rows = days, columns = meals.
+function MealView({ week, today, onOpen }: { week: Week; today: number; onOpen: (d: number, m: Meal) => void }) {
+  return (
+    <table className="w-full table-fixed border-collapse text-left">
+      <thead>
+        <tr className="bg-slate-50">
+          <th className="w-14 border-b border-slate-300 p-2" />
+          {MEALS_COLS.map((m) => (
+            <th key={m.k} className="border-b border-l border-slate-300 p-2 text-sm font-bold text-slate-700">
+              {m.label}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {DAYS.map((d, i) => (
+          <tr key={d} className={i === today ? 'bg-violet-50' : ''}>
+            <td className={`border-b border-slate-300 p-2 align-top text-sm ${i === today ? 'font-bold text-violet-700' : 'text-slate-700'}`}>
+              <div className="font-semibold">{d.slice(0, 2)}</div>
+              <div>{dateOf(week.start, i).getDate()}</div>
+            </td>
+            {MEALS_COLS.map((m) => (
+              <td
+                key={m.k}
+                onClick={() => onOpen(i, m.k)}
+                className="h-16 cursor-pointer border-b border-l border-slate-300 p-1.5 align-top active:bg-violet-100"
+              >
+                <div className="flex flex-col items-start gap-1">
+                  {(mealsOf(week, i)[m.k] ?? []).map((e, j) => (
+                    <Chip key={j} e={e} small wrap />
+                  ))}
+                </div>
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function KindTabs({
+  value, onChange, kinds,
+}: { value: Kind; onChange: (k: Kind) => void; kinds: Kind[] }) {
   return (
     <div className="flex gap-1.5 overflow-x-auto pb-1">
-      {opts.map((o) => (
+      {KINDS.filter((o) => kinds.includes(o.k)).map((o) => (
         <button
           key={o.k}
           onClick={() => onChange(o.k)}
-          className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold ${
-            value === o.k ? 'bg-brand-purple text-white' : 'bg-white text-brand-gray border border-slate-200'
+          className={`shrink-0 rounded-full px-3.5 py-2 text-sm font-semibold ${
+            value === o.k ? 'bg-violet-700 text-white' : 'border border-slate-300 text-slate-700'
           }`}
         >
           {o.label}
@@ -549,33 +626,39 @@ function CellSheet({
   cell: Cell; entries: Entry[]; items: Item[];
   onAdd: (e: Entry) => void; onRemove: (i: number) => void; onToggle: (i: number) => void; onClose: () => void;
 }) {
-  const [kind, setKind] = useState<Kind | 'all'>(defaultKind(cell.slot));
+  // Hours take tasks and other things; a meal cell takes only that meal's dishes.
+  const kinds: Kind[] = cell.mode === 'meal' ? [cell.meal] : ['task', 'alt'];
+  const [kind, setKind] = useState<Kind>(kinds[0]);
   const [q, setQ] = useState('');
+  const title =
+    cell.mode === 'meal'
+      ? `${DAYS[cell.day]} · ${MEALS_COLS.find((m) => m.k === cell.meal)!.label}`
+      : `${DAYS[cell.day]} · ${cell.slot}`;
+
   const list = useMemo(() => {
     const s = q.trim().toLowerCase();
-    return items.filter(
-      (i) =>
-        (s ? true : kind === 'all' || i.k === kind) &&
-        (!s || i.n.toLowerCase().includes(s) || i.c?.toLowerCase() === s),
+    return items.filter((i) =>
+      s
+        ? kinds.includes(i.k) && (i.n.toLowerCase().includes(s) || i.c?.toLowerCase() === s)
+        : i.k === kind,
     );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, kind, q]);
 
   return (
     <Modal onClose={onClose} tall>
       <div className="flex items-center justify-between">
-        <h2 className="font-display text-lg font-bold">
-          {DAYS[cell.day]} · {cell.slot}
-        </h2>
-        <button onClick={onClose} className="rounded-lg px-3 py-1.5 text-sm font-semibold text-brand-purple">
+        <h2 className="text-lg font-bold">{title}</h2>
+        <button onClick={onClose} className="rounded-lg px-3 py-1.5 font-semibold text-violet-700">
           Gata
         </button>
       </div>
 
-      <div className="mt-3 flex min-h-[2.25rem] flex-wrap gap-1.5">
+      <div className="mt-3 flex min-h-[2.5rem] flex-wrap gap-1.5">
         {entries.length ? (
-          entries.map((e, i) => <Chip key={i} e={e} onToggle={() => onToggle(i)} onRemove={() => onRemove(i)} />)
+          entries.map((e, i) => <Chip key={i} e={e} wrap onToggle={() => onToggle(i)} onRemove={() => onRemove(i)} />)
         ) : (
-          <span className="text-sm text-brand-gray">Nimic aici încă. Atinge mai jos ca să adaugi.</span>
+          <span className="text-slate-600">Nimic aici încă. Atinge mai jos ca să adaugi.</span>
         )}
       </div>
 
@@ -583,11 +666,11 @@ function CellSheet({
         value={q}
         onChange={(e) => setQ(e.target.value)}
         placeholder="Caută sau scrie ceva nou…"
-        className="mt-4 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-base outline-none focus:border-brand-purple"
+        className="mt-4 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-base outline-none focus:border-violet-700"
       />
-      {!q && (
+      {!q && kinds.length > 1 && (
         <div className="mt-2">
-          <KindTabs value={kind} onChange={setKind} withAll />
+          <KindTabs value={kind} onChange={setKind} kinds={kinds} />
         </div>
       )}
 
@@ -595,10 +678,10 @@ function CellSheet({
         {q.trim() && !items.some((i) => i.n.toLowerCase() === q.trim().toLowerCase()) && (
           <button
             onClick={() => {
-              onAdd({ t: q.trim(), k: 'alt' });
+              onAdd({ t: q.trim(), k: cell.mode === 'meal' ? cell.meal : 'alt' });
               setQ('');
             }}
-            className="mb-1 w-full rounded-xl border border-dashed border-brand-purple px-3 py-2.5 text-left text-sm text-brand-purple"
+            className="mb-1 w-full rounded-xl border border-dashed border-violet-700 px-3 py-2.5 text-left text-violet-700"
           >
             + Adaugă „{q.trim()}”
           </button>
@@ -607,24 +690,24 @@ function CellSheet({
           <button
             key={i.id}
             onClick={() => onAdd(entryFrom(i))}
-            className="flex w-full items-center gap-2 rounded-xl px-2 py-2.5 text-left text-sm active:bg-violet-50"
+            className="flex w-full items-center gap-2 border-b border-slate-100 px-2 py-3 text-left active:bg-violet-50"
           >
-            <span className={`h-2.5 w-2.5 shrink-0 rounded-full border ${chipColor(i)}`} />
             {i.c && <b>{i.c}</b>}
             <span className="flex-1">{i.n}</span>
-            {i.w && <span className="text-xs text-brand-gray">{i.w}</span>}
+            {i.w && <span className="text-sm text-slate-600">{i.w}</span>}
           </button>
         ))}
-        {!list.length && !q && <div className="py-4 text-sm text-brand-gray">Nimic în categoria asta. Adaugă din Listă.</div>}
+        {!list.length && !q && <div className="py-4 text-slate-600">Nimic în categoria asta. Adaugă din Listă.</div>}
       </div>
     </Modal>
   );
 }
 
+// The library as a table: one column per section.
 function Library({ items, onChange }: { items: Item[]; onChange: (next: Item[]) => void }) {
-  const [kind, setKind] = useState<Kind | 'all'>('all');
   const [editing, setEditing] = useState<Item | null>(null);
-  const shown = items.filter((i) => kind === 'all' || i.k === kind);
+  const cols = KINDS.map((k) => ({ ...k, list: items.filter((i) => i.k === k.k) }));
+  const rows = Math.max(0, ...cols.map((c) => c.list.length));
 
   const save = (it: Item) => {
     const exists = items.some((x) => x.id === it.id);
@@ -633,42 +716,53 @@ function Library({ items, onChange }: { items: Item[]; onChange: (next: Item[]) 
   };
 
   return (
-    <div className="p-3">
-      <div className="flex items-center justify-between gap-2">
-        <KindTabs value={kind} onChange={setKind} withAll />
-      </div>
-      <button
-        onClick={() => setEditing({ id: uid(), k: kind === 'all' ? 'task' : kind, n: '' })}
-        className="mt-2 w-full rounded-xl bg-brand-purple py-3 text-sm font-semibold text-white"
-      >
-        + Adaugă în listă
-      </button>
-
-      {KINDS.filter((k) => kind === 'all' || k.k === kind).map((k) => {
-        const group = shown.filter((i) => i.k === k.k);
-        if (!group.length) return null;
-        return (
-          <section key={k.k} className="mt-4">
-            <h3 className="px-1 text-xs font-bold uppercase tracking-wide text-brand-gray">
-              {k.label} <span className="font-normal">({group.length})</span>
-            </h3>
-            <div className="mt-1 divide-y divide-slate-100 overflow-hidden rounded-xl bg-white">
-              {group.map((i) => (
-                <button
-                  key={i.id}
-                  onClick={() => setEditing(i)}
-                  className="flex w-full items-center gap-2 px-3 py-3 text-left text-sm active:bg-violet-50"
-                >
-                  <span className={`h-2.5 w-2.5 shrink-0 rounded-full border ${chipColor(i)}`} />
-                  {i.c && <b>{i.c}</b>}
-                  <span className="flex-1">{i.n}</span>
-                  {i.w && <span className="text-xs text-brand-gray">{i.w}</span>}
-                </button>
-              ))}
-            </div>
-          </section>
-        );
-      })}
+    <div className="overflow-x-auto">
+      <table className="border-collapse text-left">
+        <thead>
+          <tr className="bg-slate-50">
+            {cols.map((c) => (
+              <th key={c.k} className="min-w-[170px] border border-slate-300 p-2 align-top">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold">
+                    {c.label} <span className="font-normal text-slate-600">({c.list.length})</span>
+                  </span>
+                  <button
+                    onClick={() => setEditing({ id: uid(), k: c.k, n: '' })}
+                    aria-label={`Adaugă la ${c.label}`}
+                    className="h-8 w-8 rounded-lg bg-violet-700 text-lg font-bold leading-none text-white"
+                  >
+                    +
+                  </button>
+                </div>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: rows }, (_, r) => (
+            <tr key={r}>
+              {cols.map((c) => {
+                const i = c.list[r];
+                return (
+                  <td
+                    key={c.k}
+                    onClick={i ? () => setEditing(i) : undefined}
+                    className={`max-w-[220px] border border-slate-300 px-2 py-2 align-top text-[15px] ${i ? 'cursor-pointer active:bg-violet-50' : ''}`}
+                  >
+                    {i && (
+                      <>
+                        {i.c && <b className="mr-1">{i.c}</b>}
+                        {i.n}
+                        {i.w && <span className="ml-1 text-sm text-slate-600">({i.w})</span>}
+                      </>
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
 
       {editing && (
         <ItemForm
@@ -690,7 +784,7 @@ function ItemForm({
   item, isNew, onSave, onDelete, onClose,
 }: { item: Item; isNew: boolean; onSave: (i: Item) => void; onDelete: () => void; onClose: () => void }) {
   const [it, setIt] = useState(item);
-  const field = 'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-base outline-none focus:border-brand-purple';
+  const field = 'w-full rounded-xl border border-slate-300 px-3 py-2.5 text-base outline-none focus:border-violet-700';
 
   const submit = () => {
     const n = it.n.trim();
@@ -705,9 +799,9 @@ function ItemForm({
 
   return (
     <Modal onClose={onClose}>
-      <h2 className="font-display text-lg font-bold">{isNew ? 'Element nou' : 'Editează'}</h2>
+      <h2 className="text-lg font-bold">{isNew ? 'Element nou' : 'Editează'}</h2>
       <div className="mt-3">
-        <KindTabs value={it.k} onChange={(k) => k !== 'all' && setIt({ ...it, k })} />
+        <KindTabs value={it.k} onChange={(k) => setIt({ ...it, k })} kinds={KINDS.map((k) => k.k)} />
       </div>
       <input
         autoFocus
@@ -725,8 +819,8 @@ function ItemForm({
               <button
                 key={w}
                 onClick={() => setIt({ ...it, w: it.w === w ? undefined : w })}
-                className={`flex-1 rounded-xl border text-xs font-semibold ${
-                  it.w === w ? 'border-brand-purple bg-violet-100 text-brand-purple' : 'border-slate-200 bg-white text-brand-gray'
+                className={`flex-1 rounded-xl border text-sm font-semibold ${
+                  it.w === w ? 'border-violet-700 bg-violet-100 text-violet-800' : 'border-slate-300 text-slate-700'
                 }`}
               >
                 {w}
@@ -739,12 +833,12 @@ function ItemForm({
         {!isNew && (
           <button
             onClick={() => confirm(`Ștergi „${item.n}” din listă?`) && onDelete()}
-            className="rounded-xl border border-red-200 px-4 py-3 text-sm font-semibold text-red-600"
+            className="rounded-xl border border-red-300 px-4 py-3 font-semibold text-red-700"
           >
             Șterge
           </button>
         )}
-        <button onClick={submit} className="flex-1 rounded-xl bg-brand-purple py-3 text-sm font-semibold text-white">
+        <button onClick={submit} className="flex-1 rounded-xl bg-violet-700 py-3 font-semibold text-white">
           Salvează
         </button>
       </div>
@@ -761,10 +855,14 @@ function Modal({ children, onClose, tall }: { children: React.ReactNode; onClose
     };
   }, []);
   return (
-    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 sm:items-center" onClick={onClose}>
+    <div
+      style={{ fontFamily: FONT }}
+      className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 sm:items-center"
+      onClick={onClose}
+    >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`flex w-full max-w-lg flex-col rounded-t-2xl bg-brand-light p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl ${
+        className={`flex w-full max-w-lg flex-col rounded-t-2xl bg-white p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] text-black shadow-xl sm:rounded-2xl ${
           tall ? 'h-[85dvh]' : 'max-h-[85dvh] overflow-y-auto'
         }`}
       >

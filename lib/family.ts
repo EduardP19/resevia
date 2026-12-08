@@ -16,10 +16,19 @@ export type Item = {
 // editing or deleting the library entry later doesn't change past slots.
 export type Entry = { t: string; k: Kind; c?: string; w?: string; d?: 1 };
 
+export type Meal = 'md' | 'pranz' | 'cina';
+
 export type Week = {
   start: string; // Monday, YYYY-MM-DD
   days: Record<string, Entry[]>[]; // 7 days, Monday first; key = slot
+  meals?: Partial<Record<Meal, Entry[]>>[]; // 7 days, separate meal calendar (no hours)
 };
+
+export const MEALS_COLS: { k: Meal; label: string }[] = [
+  { k: 'md', label: 'Mic dejun' },
+  { k: 'pranz', label: 'Prânz' },
+  { k: 'cina', label: 'Cină' },
+];
 
 export const KINDS: { k: Kind; label: string }[] = [
   { k: 'task', label: 'Sarcini' },
@@ -43,7 +52,7 @@ export function mondayOf(date = new Date()): string {
 }
 
 export function emptyWeek(start = mondayOf()): Week {
-  return { start, days: Array.from({ length: 7 }, () => ({})) };
+  return { start, days: Array.from({ length: 7 }, () => ({})), meals: Array.from({ length: 7 }, () => ({})) };
 }
 
 const TASKS: [string, string, string][] = [

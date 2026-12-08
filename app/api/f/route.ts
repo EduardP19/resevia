@@ -9,10 +9,29 @@ export const dynamic = 'force-dynamic';
 const PIN = process.env.FAMILY_PIN || '2115';
 const IDS = ['items', 'week'] as const;
 
+// PIN from the x-pin header (typed on the keypad) or from the long-lived
+// httpOnly cookie set after the first correct PIN, so it isn't asked again.
+const COOKIE = 'f_pin';
+
+function hasCookie(req: Request) {
+  return (req.headers.get('cookie') ?? '').split(/;\s*/).includes(`${COOKIE}=${PIN}`);
+}
+
 function denied(req: Request) {
-  return req.headers.get('x-pin') !== PIN
-    ? NextResponse.json({ error: 'PIN greșit' }, { status: 401 })
-    : null;
+  return req.headers.get('x-pin') === PIN || hasCookie(req)
+    ? null
+    : NextResponse.json({ error: 'PIN greșit' }, { status: 401 });
+}
+
+function remember(res: NextResponse) {
+  res.cookies.set(COOKIE, PIN, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 400 * 24 * 60 * 60, // browsers cap cookies at ~400 days
+  });
+  return res;
 }
 
 export async function GET(req: Request) {
@@ -32,7 +51,7 @@ export async function GET(req: Request) {
       const { error: e } = await db.from('family_board').upsert(missing);
       if (e) throw e;
     }
-    return NextResponse.json({ items: rows.items, week: rows.week });
+    return remember(NextResponse.json({ items: rows.items, week: rows.week }));
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : 'Eroare' }, { status: 500 });
   }
